@@ -1,0 +1,17 @@
+.{
+    .name = .axolotl,
+    .fingerprint = 0x7192a2380529cbd4,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .clap = .{
+            .url = "https://github.com/Hejsil/zig-clap/archive/16536116d63546662a96e7b8d6111334704206dc.tar.gz",
+            .hash = "clap-0.13.0-oBajB4XpAQDFFwkiIozDJLhwuw9fNbXmKCDt9auWzzWr",
+        },
+        .codec = .{
+            .url = "git+https://github.com/tylergannon/json.zig#a321e276c68559860a4e80326bb9be491ed5086a",
+            .hash = "codec-0.3.0-b0L5AMNHCgDqzVeRtwnQQyOmufNaRPgjY6FDU3C05VH4",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "zig", "examples/here.zig", "README.md", "LICENSE" },
+}
