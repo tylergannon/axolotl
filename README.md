@@ -167,7 +167,7 @@ Set `AXOLOTL_LOG=0` in the environment to disable both writes before any state a
 
 New directories request mode `0700` and files `0600`. Writers take the same exclusive advisory lock for each append on a local filesystem. Zig uses `std.Io`, Go uses the standard library's `syscall.Flock`. Writers release the lock while running the command. The two writes use the same open file. If an external process renames the ledger while a command runs, its result follows the attempt into the renamed file. The ledger is local and has no automatic rotation.
 
-Logging is best effort. Unavailable storage or a non-private log file does not change stdout or the exit code. Custom entry points can call Go's `axi.Record(os.Args)` or Zig's `axi.record(io, gpa, env, argv)` once before parsing to record an attempt and handle write errors directly. The runners already record their own attempt.
+Logging is best effort. Each append retries a busy lock for up to 50 ms. A busy ledger can leave an attempt unrecorded or a recorded attempt without a result. Unavailable storage, a non-private log file, or lock contention leaves stdout and the exit code intact. Custom entry points can call Go's `axi.Record(os.Args)` or Zig's `axi.record(io, gpa, env, argv)` once before parsing to record an attempt and handle write errors directly. The runners already record their own attempt.
 
 ## Verify
 

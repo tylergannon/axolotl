@@ -4,6 +4,7 @@ package axolotl_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/toon-format/toon-go"
 )
@@ -159,6 +162,9 @@ func TestInterop(t *testing.T) {
 			t.Fatalf("legacy ledger %s changed: %q, %v", file, data, err)
 		}
 	}
+	t.Run("held ledger", func(t *testing.T) {
+		testContendedLedger(t, bins)
+	})
 	// Concurrent first use, with lines longer than a typical write buffer.
 	if err := os.RemoveAll(state); err != nil {
 		t.Fatal(err)
@@ -275,6 +281,46 @@ func TestInterop(t *testing.T) {
 		if out, err := exec.Command(bin, "--version").CombinedOutput(); err != nil || string(out) != "1.0.0\n" {
 			t.Fatalf("%s: %v %q", bin, err, out)
 		}
+	}
+}
+
+func testContendedLedger(t *testing.T, bins []string) {
+	t.Helper()
+	state := t.TempDir()
+	path := filepath.Join(state, "axolotl", "invocations.log")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Close()
+	if err := syscall.Flock(int(guard.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	for _, bin := range bins {
+		var optedOut []byte
+		for _, log := range []string{"0", "1"} {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			cmd := exec.CommandContext(ctx, bin, "--help")
+			cmd.Env = append(cmd.Environ(), "XDG_STATE_HOME="+state, "AXOLOTL_LOG="+log)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			cancel()
+			if err != nil || len(out) == 0 || stderr.Len() != 0 {
+				t.Fatalf("%s AXOLOTL_LOG=%s with lock held: %v, stdout %q, stderr %q", bin, log, err, out, stderr.String())
+			}
+			if log == "0" {
+				optedOut = out
+			} else if !bytes.Equal(optedOut, out) {
+				t.Fatalf("%s help output changed with logging enabled and lock held", bin)
+			}
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || len(data) != 0 {
+		t.Fatalf("held ledger changed: %q, %v", data, err)
 	}
 }
 

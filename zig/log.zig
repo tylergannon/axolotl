@@ -111,9 +111,7 @@ pub const Attempt = struct {
             try writer.writeByte('-');
         }
         try writer.writeByte('\n');
-        try attempt.file.lock(io, .exclusive);
-        defer attempt.file.unlock(io);
-        try appendLocked(io, attempt.file, writer.buffered());
+        try appendLine(io, attempt.file, writer.buffered());
     }
 };
 
@@ -138,24 +136,21 @@ pub fn writeAttempt(io: Io, gpa: Allocator, env: *const std.process.Environ.Map,
         .open_options = .{ .follow_symlinks = false },
     });
     defer dir.close(io);
-    const file = try openLocked(io, dir);
+    const file = try openLedger(io, dir);
     errdefer file.close(io);
     // Do not keep a closed standard descriptor occupied across dispatch.
     const standard = file.handle == Io.File.stdin().handle or file.handle == Io.File.stdout().handle or file.handle == Io.File.stderr().handle;
-    try appendLocked(io, file, line);
+    try appendLine(io, file, line);
     if (!standard and id != null) {
-        file.unlock(io);
         return .{ .file = file, .id = id.?, .started = started };
     }
     file.close(io);
     return null;
 }
 
-fn openLocked(io: Io, dir: Io.Dir) !Io.File {
-    // Take the same exclusive lock as Go before measuring the file.
+fn openLedger(io: Io, dir: Io.Dir) !Io.File {
     return dir.createFile(io, filename, .{
         .exclusive = true,
-        .lock = .exclusive,
         .permissions = .fromMode(0o600),
     }) catch |err| switch (err) {
         error.PathAlreadyExists => blk: {
@@ -164,14 +159,25 @@ fn openLocked(io: Io, dir: Io.Dir) !Io.File {
             break :blk try dir.openFile(io, filename, .{
                 .mode = .write_only,
                 .follow_symlinks = false,
-                .lock = .exclusive,
             });
         },
         else => return err,
     };
 }
 
-fn appendLocked(io: Io, file: Io.File, line: []const u8) !void {
+fn lockLedger(io: Io, file: Io.File) !void {
+    const deadline = Io.Timestamp.now(io, .awake).addDuration(.fromMilliseconds(50));
+    while (!try file.tryLock(io, .exclusive)) {
+        const remaining = Io.Timestamp.now(io, .awake).durationTo(deadline);
+        if (remaining.nanoseconds <= 0) return error.WouldBlock;
+        try io.sleep(.fromNanoseconds(@min(remaining.nanoseconds, 2 * std.time.ns_per_ms)), .awake);
+    }
+}
+
+fn appendLine(io: Io, file: Io.File, line: []const u8) !void {
+    // Take the same exclusive lock as Go before measuring the file.
+    try lockLedger(io, file);
+    defer file.unlock(io);
     const stat = try file.stat(io);
     if (stat.kind != .file or stat.permissions.toMode() & 0o077 != 0) return error.InvalidLogFile;
     try file.writePositionalAll(io, line, stat.size);
@@ -190,10 +196,10 @@ test "successive writes append" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = std.testing.io;
-    const file = try openLocked(io, tmp.dir);
+    const file = try openLedger(io, tmp.dir);
     defer file.close(io);
-    try appendLocked(io, file, "a\n");
-    try appendLocked(io, file, "b\n");
+    try appendLine(io, file, "a\n");
+    try appendLine(io, file, "b\n");
     var buf: [8]u8 = undefined;
     try std.testing.expectEqualStrings("a\nb\n", try tmp.dir.readFile(io, filename, &buf));
 }

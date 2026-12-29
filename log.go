@@ -93,10 +93,10 @@ func openLedger() (*os.File, error) {
 }
 
 func appendLine(f *os.File, line []byte) (err error) {
-	if err := flock(f, syscall.LOCK_EX); err != nil {
+	if err := lockLedger(f); err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, flock(f, syscall.LOCK_UN)) }()
+	defer func() { err = errors.Join(err, unlockLedger(f)) }()
 	info, err := f.Stat()
 	if err != nil {
 		return err
@@ -111,9 +111,25 @@ func appendLine(f *os.File, line []byte) (err error) {
 // os.File has no advisory lock method. Use the standard library's Flock
 // wrapper, as cmd/go does. Zig's std.Io holds the same lock across its
 // length lookup and positional write.
-func flock(f *os.File, operation int) error {
+func lockLedger(f *os.File) error {
+	deadline := time.Now().Add(50 * time.Millisecond)
+	fd := int(f.Fd())
 	for {
-		err := syscall.Flock(int(f.Fd()), operation)
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+		time.Sleep(min(2*time.Millisecond, remaining))
+	}
+}
+
+func unlockLedger(f *os.File) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		if err != syscall.EINTR {
 			return err
 		}
