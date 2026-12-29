@@ -16,10 +16,28 @@ import (
 // Handler receives stdout and arguments without the executable name.
 type Handler func(out io.Writer, args []string) error
 
-// Run records argv before parsing, answers bare version probes without building
-// commands and returns an exit status. An unavailable log never changes the CLI.
+// Run records argv before parsing and the exit status on normal return.
+// Bare version probes bypass command construction. Logging is best effort.
 func Run(argv []string, version string, out io.Writer, handle Handler) int {
-	_ = Record(argv)
+	return RunStatus(argv, func() int { return dispatch(argv, version, out, handle) })
+}
+
+// RunStatus records an invocation around an existing CLI entry point.
+// The caller owns parsing, output, and the returned status. Pass the original
+// argv, and return from run so the ledger can record its result.
+func RunStatus(argv []string, run func() int) int {
+	attempt, _ := record(argv, true)
+	if attempt != nil {
+		defer attempt.file.Close()
+	}
+	status := run()
+	if attempt != nil {
+		attempt.complete(status)
+	}
+	return status
+}
+
+func dispatch(argv []string, version string, out io.Writer, handle Handler) int {
 	args := argv
 	if len(args) > 0 {
 		args = args[1:]
@@ -73,23 +91,44 @@ func Write(out io.Writer, value any) error {
 	return err
 }
 
-// Home writes the identity prefix. Follow with Write for live, top-level data.
-func Home(out io.Writer, description string) error {
+// ToolIdentity is the display identity of the running executable.
+type ToolIdentity struct {
+	Bin         string `json:"bin"`
+	Description string `json:"description"`
+}
+
+// Identify returns identity fields for composing a response in any format.
+func Identify(description string) (ToolIdentity, error) {
 	bin, err := os.Executable()
 	if err != nil {
-		return err
+		return ToolIdentity{}, err
 	}
 	bin, err = filepath.Abs(bin)
 	if err != nil {
+		return ToolIdentity{}, err
+	}
+	home := os.Getenv("HOME")
+	if filepath.IsAbs(home) {
+		home = filepath.Clean(home)
+		if !strings.HasPrefix(bin, home+string(os.PathSeparator)) {
+			if resolved, err := filepath.EvalSymlinks(home); err == nil {
+				home = resolved
+			}
+		}
+		if strings.HasPrefix(bin, home+string(os.PathSeparator)) {
+			bin = "~" + bin[len(home):]
+		}
+	}
+	return ToolIdentity{bin, description}, nil
+}
+
+// Home writes the TOON identity prefix. Follow with Write for live, top-level data.
+func Home(out io.Writer, description string) error {
+	identity, err := Identify(description)
+	if err != nil {
 		return err
 	}
-	if home := os.Getenv("HOME"); home != "" && strings.HasPrefix(bin, home+"/") {
-		bin = "~" + bin[len(home):]
-	}
-	return Write(out, struct {
-		Bin         string `toon:"bin"`
-		Description string `toon:"description"`
-	}{bin, description})
+	return Write(out, identity)
 }
 
 // Reference is the command-local help shared by both adapters.

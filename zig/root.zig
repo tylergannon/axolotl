@@ -2,9 +2,12 @@
 const std = @import("std");
 const Io = std.Io;
 const codec = @import("codec");
+const log = @import("log.zig");
 pub const clap = @import("clap");
-pub const record = @import("log.zig").record;
+pub const record = log.record;
 const Args = []const []const u8;
+
+pub const Identity = struct { bin: []const u8, description: []const u8 };
 
 pub const Context = struct {
     io: Io,
@@ -19,15 +22,37 @@ pub const Context = struct {
         try ctx.out.writeByte('\n');
     }
 
-    /// Write the identity prefix before the caller's live home fields.
-    pub fn home(ctx: Context, description: []const u8) !void {
+    /// Render a JSON-shaped value as one JSON document.
+    pub fn writeJson(ctx: Context, value: anytype) !void {
+        try codec.Json(@TypeOf(value)).encode(ctx.out, value);
+        try ctx.out.writeByte('\n');
+    }
+
+    /// Return identity fields using the command arena.
+    pub fn identify(ctx: Context, description: []const u8) !Identity {
         const path = try std.process.executablePathAlloc(ctx.io, ctx.arena);
         var bin: []const u8 = path;
         if (ctx.env.get("HOME")) |dir| {
-            if (dir.len > 0 and path.len > dir.len and path[dir.len] == std.fs.path.sep and std.mem.startsWith(u8, path, dir))
-                bin = try std.mem.concat(ctx.arena, u8, &.{ "~", path[dir.len..] });
+            if (std.fs.path.isAbsolute(dir)) {
+                const home_dir = std.mem.trimEnd(u8, dir, &.{std.fs.path.sep});
+                const prefix = if (underHome(path, home_dir))
+                    home_dir
+                else
+                    Io.Dir.realPathFileAbsoluteAlloc(ctx.io, dir, ctx.arena) catch home_dir;
+                if (underHome(path, prefix))
+                    bin = try std.mem.concat(ctx.arena, u8, &.{ "~", path[prefix.len..] });
+            }
         }
-        try ctx.write(.{ .bin = bin, .description = description });
+        return .{ .bin = bin, .description = description };
+    }
+
+    fn underHome(path: []const u8, dir: []const u8) bool {
+        return dir.len > 0 and path.len > dir.len and path[dir.len] == std.fs.path.sep and std.mem.startsWith(u8, path, dir);
+    }
+
+    /// Write the TOON identity prefix before the caller's live home fields.
+    pub fn home(ctx: Context, description: []const u8) !void {
+        try ctx.write(try ctx.identify(description));
     }
 
     pub fn usage(ctx: Context, message: []const u8, help: []const u8) !noreturn {
@@ -43,21 +68,39 @@ pub const Context = struct {
 
 /// The handler can dispatch subcommands using ctx.args or call Command.parse.
 pub fn run(init: std.process.Init, version: []const u8, comptime handler: fn (Context) anyerror!void) u8 {
-    const arena = init.arena.allocator();
-    const argv: Args = init.minimal.args.toSlice(arena) catch return 1;
-    record(init.io, init.gpa, init.environ_map, argv) catch {};
+    const argv: Args = init.minimal.args.toSlice(init.arena.allocator()) catch return 1;
+    const attempt = log.writeAttempt(init.io, init.gpa, init.environ_map, argv, true) catch null;
+    defer if (attempt) |entry| entry.close(init.io);
+    const status = runCommand(init, argv, version, handler);
+    if (attempt) |entry| entry.complete(init.io, status) catch {};
+    return status;
+}
+
+/// Record an existing CLI entry point without changing its parsing or output.
+/// The handler returns the status after its own output has been flushed.
+pub fn runStatus(init: std.process.Init, comptime handler: fn (std.process.Init) u8) u8 {
+    var scratch = std.heap.ArenaAllocator.init(init.gpa);
+    const argv: ?Args = init.minimal.args.toSlice(scratch.allocator()) catch null;
+    const attempt = if (argv) |args| log.writeAttempt(init.io, init.gpa, init.environ_map, args, true) catch null else null;
+    scratch.deinit();
+    defer if (attempt) |entry| entry.close(init.io);
+    const status = handler(init);
+    if (attempt) |entry| entry.complete(init.io, status) catch {};
+    return status;
+}
+
+fn runCommand(init: std.process.Init, argv: Args, version: []const u8, comptime handler: fn (Context) anyerror!void) u8 {
     var buffer: [4096]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(init.io, &buffer);
     const ctx: Context = .{
         .io = init.io,
-        .arena = arena,
+        .arena = init.arena.allocator(),
         .env = init.environ_map,
         .out = &stdout.interface,
         .args = if (argv.len == 0) &.{} else argv[1..],
     };
-    const status = dispatch(ctx, version, handler);
-    ctx.out.flush() catch return 1;
-    return status;
+    const dispatched = dispatch(ctx, version, handler);
+    return if (ctx.out.flush()) |_| dispatched else |_| 1;
 }
 
 fn dispatch(ctx: Context, version: []const u8, comptime handler: fn (Context) anyerror!void) u8 {
@@ -119,13 +162,7 @@ pub fn Command(comptime spec: Spec) type {
                 try invalid(ctx, std.mem.trimEnd(u8, detail, " "));
             };
             if (result.args.help != 0) {
-                const Help = struct { usage: []const u8, description: []const u8, flags: []const u8, examples: Args };
-                try ctx.write(Help{
-                    .usage = spec.usage,
-                    .description = spec.description,
-                    .flags = options,
-                    .examples = spec.examples,
-                });
+                try writeReference(ctx);
                 return error.AxiHelp;
             }
             const count = result.positionals[0].len;
@@ -136,6 +173,17 @@ pub fn Command(comptime spec: Spec) type {
                 try invalid(ctx, message);
             }
             return result;
+        }
+
+        /// Write the command's declared reference independently of parsing.
+        pub fn writeReference(ctx: Context) !void {
+            const Help = struct { usage: []const u8, description: []const u8, flags: []const u8, examples: Args };
+            try ctx.write(Help{
+                .usage = spec.usage,
+                .description = spec.description,
+                .flags = options,
+                .examples = spec.examples,
+            });
         }
 
         fn invalid(ctx: Context, message: []const u8) !noreturn {

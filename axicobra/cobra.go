@@ -15,6 +15,13 @@ import (
 // Commands builds a fresh root only after Run has handled version probes.
 // Commands without an Args validator accept no positional arguments.
 func Commands(build func() *cobra.Command) axi.Handler {
+	return CommandsWithHelp(build, nil)
+}
+
+// CommandsWithHelp lets the application render help for the resolved command.
+// A nil renderer uses the default TOON reference. Parse errors retain their
+// structured reference, even when the application renders help differently.
+func CommandsWithHelp(build func() *cobra.Command, help func(*cobra.Command) error) axi.Handler {
 	return func(out io.Writer, args []string) error {
 		root := build()
 		root.SilenceErrors, root.SilenceUsage = true, true
@@ -24,7 +31,11 @@ func Commands(build func() *cobra.Command) axi.Handler {
 		root.SetArgs(append([]string{}, args...))
 		var helpErr error
 		root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
-			helpErr = axi.Write(out, reference(cmd))
+			if help == nil {
+				helpErr = axi.Write(out, Reference(cmd))
+			} else {
+				helpErr = help(cmd)
+			}
 		})
 		// Cobra's default "help" command can print plain text and exit 0 for
 		// missing topics. Resolve the full path before rendering anything.
@@ -33,7 +44,7 @@ func Commands(build func() *cobra.Command) axi.Handler {
 			RunE: func(_ *cobra.Command, path []string) error {
 				target, rest, err := root.Find(path)
 				if err != nil || len(rest) != 0 {
-					return &operationError{reference(root).Invalid("Unknown command " + strings.Join(path, " "))}
+					return &operationError{Reference(root).Invalid("Unknown command " + strings.Join(path, " "))}
 				}
 				return target.Help()
 			},
@@ -47,7 +58,7 @@ func Commands(build func() *cobra.Command) axi.Handler {
 		if errors.As(err, &runErr) {
 			return runErr.error
 		}
-		return reference(cmd).Invalid(err.Error())
+		return Reference(cmd).Invalid(err.Error())
 	}
 }
 
@@ -99,7 +110,8 @@ func prepare(c *cobra.Command) {
 	}
 }
 
-func reference(cmd *cobra.Command) axi.Reference {
+// Reference describes the selected command using its Cobra declarations.
+func Reference(cmd *cobra.Command) axi.Reference {
 	cmd.InitDefaultHelpFlag()
 	ref := axi.Reference{Usage: cmd.UseLine(), Description: cmd.Short}
 	if examples := strings.TrimSpace(cmd.Example); examples != "" {

@@ -29,7 +29,8 @@ func New(usage, description string) *Command {
 	return &Command{FlagSet: fs, UsageLine: usage, Description: description}
 }
 
-func (c *Command) reference() axi.Reference {
+// Reference describes the registered flags and the command's usage.
+func (c *Command) Reference() axi.Reference {
 	ref := axi.Reference{Usage: c.UsageLine, Description: c.Description, Examples: c.Examples,
 		Flags: []string{"-h, --help  Show command help"}}
 	c.VisitAll(func(f *flag.Flag) {
@@ -45,32 +46,55 @@ func (c *Command) reference() axi.Reference {
 func (c *Command) Execute(out io.Writer, args []string) error {
 	if err := c.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return axi.Write(out, c.reference())
+			return axi.Write(out, c.Reference())
 		}
-		return c.reference().Invalid(err.Error())
+		return c.Reference().Invalid(err.Error())
 	}
 	// flag stops at the first operand. Do not silently accept trailing
 	// options as operands. An explicit -- permits literal dash-prefixed text.
 	start := len(args) - c.NArg()
-	if start == 0 || args[start-1] != "--" {
+	if !c.hasSeparator(args[:start]) {
 		for _, arg := range c.Args() {
 			if arg == "--help" || arg == "-h" {
-				return axi.Write(out, c.reference())
+				return axi.Write(out, c.Reference())
 			}
 			if strings.HasPrefix(arg, "-") && arg != "-" {
-				return c.reference().Invalid("Unexpected " + arg + " after positional argument. Put flags first")
+				return c.Reference().Invalid("Unexpected " + arg + " after positional argument. Put flags first")
 			}
 		}
 	}
 	if c.NArg() != c.NArgs {
-		return c.reference().Invalid(fmt.Sprintf("Expected %d positional arguments, got %d", c.NArgs, c.NArg()))
+		return c.Reference().Invalid(fmt.Sprintf("Expected %d positional arguments, got %d", c.NArgs, c.NArg()))
 	}
 	seen := make(map[string]bool)
 	c.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	for _, name := range c.Required {
 		if !seen[name] {
-			return c.reference().Invalid("--" + name + " is required")
+			return c.Reference().Invalid("--" + name + " is required")
 		}
 	}
 	return c.Run(out, c.Args())
+}
+
+// Parse leaves no indication whether it consumed a final -- as a flag
+// value or as the separator. Walk only the successfully parsed prefix.
+func (c *Command) hasSeparator(prefix []string) bool {
+	if len(prefix) == 0 || prefix[len(prefix)-1] != "--" {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		arg := prefix[i]
+		if arg == "--" {
+			return true
+		}
+		name, _, inlineValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if inlineValue {
+			continue
+		}
+		boolean, ok := c.Lookup(name).Value.(interface{ IsBoolFlag() bool })
+		if !ok || !boolean.IsBoolFlag() {
+			i++ // Skip the separate flag value, which may itself be --.
+		}
+	}
+	return false
 }

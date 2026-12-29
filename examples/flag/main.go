@@ -14,11 +14,22 @@ func main() {
 }
 
 func run(out io.Writer, args []string) error {
-	cmd := axiflag.New("here [--base]", here.Description)
-	cmd.Examples = []string{"here", "here --base"}
+	if len(args) == 1 {
+		switch args[0] {
+		case "-h", "--help", "help":
+			return here.Show(out, false, true, "toon")
+		}
+	}
+	cmd := axiflag.New("here [--base] [--format toon|json] [--manual]", here.Description)
+	cmd.Examples = []string{"here", "here --base", "here --format json"}
 	base := cmd.Bool("base", false, "Show only the last component")
+	format := cmd.String("format", "toon", here.FormatHelp)
+	manual := cmd.Bool("manual", false, here.ReferenceHelp)
 	cmd.Run = func(out io.Writer, _ []string) error {
-		return here.Show(out, *base)
+		if *manual {
+			return axi.Write(out, cmd.Reference())
+		}
+		return here.Show(out, *base, false, *format)
 	}
 	return cmd.Execute(out, args)
 }

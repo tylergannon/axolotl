@@ -2,7 +2,7 @@
 
 Axolotl is a library. Keep the Go module and Zig package consumable independently. The binaries under `examples/` demonstrate the public APIs.
 
-**Never put secrets in command-line arguments.** Every argv is logged before parsing with no redaction, including failed commands, unknown flags and values after `--`. Shell expansion exposes values too. Use stdin, a protected file, a credential store or an environment variable read inside the process. Use synthetic inputs in tests. Keep this rule explicit in the README, this file and [the published skill](skills/axolotl/SKILL.md).
+**Never put secrets in command-line arguments.** With logging enabled, every argv is logged before parsing with no redaction, including failed commands, unknown flags and values after `--`. Shell expansion exposes values too. Use stdin, a protected file, a credential store or an environment variable read inside the process. Use synthetic inputs in tests. Keep this rule explicit in the README, this file and [the published skill](skills/axolotl/SKILL.md).
 
 - Read the AXI skill and [TOON specification](https://toonformat.dev/reference/spec.html) before changing CLI output. Use the existing encoders. Keep stdout structured and diagnostics separate.
 - Keep logging at the process entry point. Preserve the timestamp, argv boundaries and binary fallback across languages. Use standard library file operations, including `std.Io` locking and Go's `syscall.Flock`. Avoid raw system calls. Keep telemetry local and best effort.

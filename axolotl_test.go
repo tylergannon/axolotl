@@ -51,10 +51,13 @@ func TestVersionEvenWithoutState(t *testing.T) {
 
 func TestLogFallbackAndPrivateFile(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("AXOLOTL_LOG", "1")
+	t.Setenv("AXOLOTL_SESSION", "")
+	t.Setenv("AXOLOTL_CALLER", "manual")
 	t.Setenv("XDG_STATE_HOME", "relative")
 	t.Setenv("HOME", home)
 	dir := filepath.Join(home, ".local", "state", "axolotl")
-	path := filepath.Join(dir, "invocations.jsonl")
+	path := filepath.Join(dir, "invocations.log")
 	if err := Record([]string{"here", "a\nb"}); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +68,7 @@ func TestLogFallbackAndPrivateFile(t *testing.T) {
 		}
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || bytes.Count(data, []byte("\n")) != 1 || !strings.Contains(string(data), `"argv":["here","a\nb"]`) {
+	if err != nil || bytes.Count(data, []byte("\n")) != 1 || !strings.HasSuffix(string(data), " manual explicit - - attempt - - \"here\" \"a\\nb\"\n") {
 		t.Fatalf("%s: %v", data, err)
 	}
 	if err := os.Chmod(path, 0644); err != nil {

@@ -10,19 +10,28 @@ import (
 )
 
 func main() {
-	os.Exit(axi.Run(os.Args, "1.0.0", os.Stdout, axicobra.Commands(root)))
+	handler := axicobra.CommandsWithHelp(root, func(cmd *cobra.Command) error {
+		return here.Show(cmd.OutOrStdout(), false, true, "toon")
+	})
+	os.Exit(axi.Run(os.Args, "1.0.0", os.Stdout, handler))
 }
 
 func root() *cobra.Command {
-	var base bool
+	var base, manual bool
+	var format string
 	cmd := &cobra.Command{
 		Use:     "here",
 		Short:   here.Description,
-		Example: "here\nhere --base",
+		Example: "here\nhere --base\nhere --format json",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return here.Show(cmd.OutOrStdout(), base)
+			if manual {
+				return axi.Write(cmd.OutOrStdout(), axicobra.Reference(cmd))
+			}
+			return here.Show(cmd.OutOrStdout(), base, false, format)
 		},
 	}
 	cmd.Flags().BoolVar(&base, "base", false, "Show only the last component")
+	cmd.Flags().BoolVar(&manual, "manual", false, here.ReferenceHelp)
+	cmd.Flags().StringVar(&format, "format", "toon", here.FormatHelp)
 	return cmd
 }

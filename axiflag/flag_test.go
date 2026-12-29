@@ -3,6 +3,7 @@ package axiflag
 import (
 	"bytes"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,4 +43,57 @@ func TestFlags(t *testing.T) {
 			t.Errorf("%v => %d %q", tc.args, code, out.String())
 		}
 	}
+}
+
+func TestSeparatorAfterFlagValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantErr, wantOutput string
+		args                      []string
+		run                       bool
+	}{
+		{name: "value", args: []string{"--label", "--", "sample", "--bogus"}, wantErr: "Unexpected --bogus"},
+		{name: "value then help", args: []string{"--label", "--", "sample", "--help"}, wantOutput: "usage:"},
+		{name: "value then separator", args: []string{"--label", "--", "--", "sample", "--bogus"}, run: true},
+		{name: "inline value then separator", args: []string{"-label=--", "--", "sample", "--bogus"}, run: true},
+		{name: "custom bool then separator", args: []string{"--active", "--", "sample", "--help"}, run: true},
+		{name: "dash operand", args: []string{"--label", "--", "sample", "-"}, run: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := New("tool show [--label TEXT] ITEM ITEM", "Show items")
+			cmd.String("label", "", "Label")
+			var active boolOption
+			cmd.Var(&active, "active", "Include active items")
+			cmd.NArgs = 2
+			ran := false
+			cmd.Run = func(_ io.Writer, args []string) error {
+				ran = true
+				if args[1] != tc.args[len(tc.args)-1] {
+					t.Fatalf("unexpected operands %q", args)
+				}
+				return nil
+			}
+			var out bytes.Buffer
+			err := cmd.Execute(&out, tc.args)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error %v, want %q", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if ran != tc.run || !strings.Contains(out.String(), tc.wantOutput) {
+				t.Fatalf("ran %t, output %q, error %v", ran, out.String(), err)
+			}
+		})
+	}
+}
+
+type boolOption bool
+
+func (b *boolOption) String() string   { return strconv.FormatBool(bool(*b)) }
+func (b *boolOption) IsBoolFlag() bool { return true }
+func (b *boolOption) Set(s string) error {
+	value, err := strconv.ParseBool(s)
+	*b = boolOption(value)
+	return err
 }
